@@ -144,11 +144,19 @@ def postprocessing_checks():
     mixed = np.array([[1.,1.,1.],[3.,-1.,1.]])
     np.testing.assert_allclose(restrict_conserved(mixed,1), [[2.,-.5,1.3]])
     np.testing.assert_allclose(difference_norms(np.array([-1.,3.])), [2.,np.sqrt(5.),3.])
+    raw = np.loadtxt('data/literature/jain_modified_sod_digitized.csv',
+                 delimiter=',', skiprows=1)
     points = digitized_data()
-    raw = np.loadtxt('data/literature/Default Dataset(1).csv',delimiter=',')
-    np.testing.assert_array_equal(points[:,1],raw[:,1])
-    np.testing.assert_array_equal(points[:-1,0],raw[:-1,0])
-    assert points[-1,0]==1. and len(points)==50
+
+    assert points.shape == (50, 2)
+    assert np.isfinite(points).all()
+    assert np.all(points[:, 1] > 0)
+    assert np.all(np.diff(points[:, 0]) > 0)
+    assert np.all((points[:, 0] >= 0) & (points[:, 0] <= 1))
+
+    np.testing.assert_array_equal(points[:, 1], raw[:, 1])
+    np.testing.assert_array_equal(points[:, 0], np.clip(raw[:, 0], 0., 1.))
+    assert points[-1, 0] == 1.0
     cases = saved_cases()
     assert len(cases)==120
     for name,method,n in cases:
