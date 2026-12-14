@@ -27,12 +27,12 @@ python -m pip install -r requirements.txt
 
 | Command | Purpose |
 | --- | --- |
-| `python main.py` | Run a single case (edit settings in `main.py`) |
-| `python main.py --all` | Reproduce the full simulation and analysis suite |
+| `python main.py` | Run a single case into a new folder under `single_runs/` (edit settings in `main.py`) |
+| `python main.py --all` | Run the full simulation and analysis suite in a new folder under `run_outputs/` |
 | `python main.py --postprocess` | Regenerate literature and mesh analyses from saved results |
 | `python main.py --literature` | Run only the literature comparison |
 | `python main.py --mesh` | Run only the mesh sensitivity analysis |
-| `python tests.py` | Run verification checks (see note below) |
+| `python tests.py` | Run verification checks |
 
 ## Project structure
 
@@ -48,7 +48,7 @@ results/     # Numerical profiles and analysis tables (CSV)
 figures/     # Plots (PNG and SVG)
 ```
 
-**Reproducibility note:** The supplied archive lacks `data/literature/Default Dataset(1).csv`, which is required by the final postprocessing test. The processed density dataset is included.
+**Output and verification notes:** Single runs and full sweeps do not overwrite the recorded benchmark profiles or timings. A failed or incomplete sweep stops before downstream analysis; its diagnostic CSVs remain in the new run folder. Postprocessing commands operate on saved results in the current working directory and update derived files only. The digitized-data test validates the processed CSV without modifying it; it does not independently compare it with the original digitizer export. Smooth advection uses a unit-length periodic domain. Convergence orders are marked `NA` for analytically constant fields and preserved stationary contacts; the original error norms are retained.
 
 ## AI Assistance
 

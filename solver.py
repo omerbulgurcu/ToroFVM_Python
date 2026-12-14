@@ -155,6 +155,10 @@ def solve(name,method,N=400,cfl=.5,g=1.4,final=None,xmin=0,xmax=1):
         raise ValueError('Unknown benchmark')
     if type(N) is not int or N<1 or type(method) is not int or method not in range(1,5) or not 0<cfl<=1 or not np.isfinite([xmin,xmax]).all() or not xmax>xmin:
         raise ValueError('Invalid configuration')
+    if name=='SmoothAdvection' and not np.isclose(xmax-xmin,1.0,rtol=0,atol=1e-12):
+        raise ValueError('SmoothAdvection requires a unit-length periodic domain')
+    if name not in ('Uniform','SmoothAdvection') and not xmin < PROBLEMS[name][2] < xmax:
+        raise ValueError('Initial discontinuity must be strictly inside the domain')
     final=PROBLEMS[name][3] if final is None else final
     if not np.isfinite(final) or final<0:
         raise ValueError('Invalid final time')

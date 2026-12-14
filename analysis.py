@@ -1,5 +1,6 @@
 import csv
 from pathlib import Path
+from tempfile import mkdtemp
 import numpy as np
 import matplotlib
 matplotlib.use('Agg')
@@ -13,8 +14,15 @@ def write_csv(path, rows):
             writer.writeheader()
             writer.writerows(rows)
 
-def experiment(name,m,n,cfl):
-    Path('results').mkdir(exist_ok=True)
+def experiment(name,m,n,cfl,output_dir=None):
+    # A standalone run never writes into the archived benchmark directory.
+    standalone = output_dir is None
+    if standalone:
+        root = Path('single_runs')
+        root.mkdir(exist_ok=True)
+        output_dir = mkdtemp(prefix='run_', dir=root)
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
     x,w,e,s=solve(name,m,n,cfl)
     key=f'{name}_{METHODS[m-1]}_{n}_cfl{cfl}'
     error=w-e
@@ -35,12 +43,21 @@ def experiment(name,m,n,cfl):
         s['status']='conservation_failed'
     mach=w[:,1]/sound_speed(w)
     entropy=np.log(w[:,2]/w[:,0]**1.4)
-    np.savetxt('results/'+key+'.csv',np.column_stack([x,w,e,mach,entropy]),delimiter=',',header='x,rho,u,p,rho_exact_cell,u_exact_cell,p_exact_cell,Mach,entropy_indicator',comments='')
+    profile_path = output_dir/(key+'.csv')
+    # Exclusive creation also prevents accidental overwrite in explicit directories.
+    with profile_path.open('x') as stream:
+        np.savetxt(stream,np.column_stack([x,w,e,mach,entropy]),delimiter=',',header='x,rho,u,p,rho_exact_cell,u_exact_cell,p_exact_cell,Mach,entropy_indicator',comments='')
+    if standalone:
+        s['profile_path'] = str(profile_path)
     return s
 
-def save_plot(name):
+def save_plot(name, log_floor=False):
     Path('figures').mkdir(exist_ok=True)
-    plt.tight_layout()
+    if log_floor:
+        plt.gcf().text(.5,.005,'Values below 1e-16 are plotted at 1e-16.',ha='center',fontsize=8)
+        plt.tight_layout(rect=(0,.035,1,1))
+    else:
+        plt.tight_layout()
     plt.savefig('figures/'+name+'.png',dpi=150)
     plt.savefig('figures/'+name+'.svg')
     plt.close()
@@ -55,7 +72,7 @@ def plots(rows):
             for j,ax in enumerate(axs):
                 ax.plot(data[:,0],data[:,j+1],label=row['method'])
                 if row['method']=='Rusanov':
-                    ax.plot(data[:,0],data[:,j+4],'k--',label='Exact cell average')
+                    ax.plot(data[:,0],data[:,j+4],'k--',label='Reference from cell-averaged U')
                 ax.set_ylabel(['Density','Velocity','Pressure'][j])
                 ax.set_xlabel('x')
                 ax.legend()
@@ -79,7 +96,7 @@ def plots(rows):
                     ax.set_xlabel('N')
                     ax.legend(fontsize=7)
         fig.suptitle(name+' — mesh refinement, CFL=0.5, t='+str(PROBLEMS[name][3]))
-        save_plot(name+'_refinement')
+        save_plot(name+'_refinement', log_floor=True)
     for metric in ['mass','momentum','energy','seconds','TV']:
         plt.figure(figsize=(9,5))
         for m in METHODS:
@@ -90,7 +107,7 @@ def plots(rows):
         plt.ylabel(metric)
         plt.xlabel('Experiment index within method')
         plt.legend()
-        save_plot(metric)
+        save_plot(metric, log_floor=True)
     for name in ['Sod','ModifiedSod','StrongShock']:
         for m in METHODS:
             subset=sorted([r for r in rows if r['problem']==name and r['method']==m and r['N']==400 and r['status']=='ok'],key=lambda r:r['CFL'])
@@ -101,9 +118,40 @@ def plots(rows):
         plt.legend()
         save_plot(name+'_CFL')
 
+def expected_matrix():
+    return {(name,method,n,cfl) for name in PROBLEMS if name!='Uniform'
+            for method in METHODS
+            for n,cfl in ([(n,.5) for n in [100,200,400,800,1600]] +
+                          ([(400,.2),(400,.8)] if name in
+                           ['Sod','ModifiedSod','StrongShock'] else []))}
+
+
+def require_complete_matrix(rows):
+    keys = [(r['problem'],r['method'],int(r['N']),float(r['CFL'])) for r in rows]
+    if (len(keys)!=len(expected_matrix()) or set(keys)!=expected_matrix()
+            or any(r['status']!='ok' for r in rows)):
+        raise RuntimeError('Incomplete or unsuccessful benchmark matrix; analysis stopped')
+
+
+def convergence_order(name, method, var, a, b, nc, nf):
+    # Constant analytic fields and preserved grid-aligned contacts do not
+    # provide a meaningful truncation-error convergence rate.
+    if name in ['StationaryContact','MovingContact','SmoothAdvection'] and var in ['u','p']:
+        return 'NA', 'analytically_constant_field'
+    if name=='StationaryContact' and method in ['HLLC','Godunov'] and var=='rho':
+        return 'NA', 'preserved_stationary_contact'
+    if not np.isfinite([a,b]).all() or min(a,b)<=1e-12:
+        return 'NA', 'near_zero_or_invalid_error'
+    return np.log(a/b)/np.log(nf/nc), 'reported'
+
+
 def batch():
+    # The CLI runs this in a fresh output directory. Refuse direct calls
+    # that could mix a new matrix with older profiles or figures.
+    for folder in [Path('results'),Path('figures')]:
+        if folder.exists() and any(folder.iterdir()):
+            raise FileExistsError(f'{folder} is not empty; run --all for a fresh output directory')
     Path('results').mkdir(exist_ok=True)
-    Path('results/failures.csv').unlink(missing_ok=True)
     rows=[]
     failed=[]
     for name in list(PROBLEMS)[:-1]:
@@ -113,7 +161,7 @@ def batch():
                 cases.extend([(400,.2),(400,.8)])
             for n,cfl in cases:
                 try:
-                    r=experiment(name,m,n,cfl)
+                    r=experiment(name,m,n,cfl,output_dir="results")
                     rows.append(r)
                     print(name,m,n,cfl,r['status'],flush=True)
                 except Exception as exc:
@@ -123,20 +171,28 @@ def batch():
                 write_csv('results/failures.csv',failed)
     for name,keys in [('errors',['rho_L1','rho_L2','rho_Linf','u_L1','u_L2','u_Linf','p_L1','p_L2','p_Linf']),('conservation',['mass','momentum','energy']+[field+'_'+component for field in ['initial','total_final','left_integral','right_integral','residual'] for component in ['mass','momentum','energy']]),('performance',['seconds','steps','bisection_batch_iterations','exact_calls','local_riemann_problems','mean_batch_iterations']),('cfl_study',['rho_L1','cfl_max','dt_min','dt_mean','dt_max'])]:
         write_csv('results/'+name+'.csv',[{k:r[k] for k in ['problem','method','N','CFL','status']+keys} for r in rows])
+    if failed:
+        raise RuntimeError('Benchmark runs failed; see results/failures.csv')
+    require_complete_matrix(rows)
+    write_convergence(rows)
+    plots(rows)
+
+
+def write_convergence(rows):
+    require_complete_matrix(rows)
     orders=[]
     for name in list(PROBLEMS)[:-1]:
         for m in METHODS:
-            subset=[r for r in rows if r['problem']==name and r['method']==m and r['CFL']==.5]
+            subset=sorted([r for r in rows if r['problem']==name and r['method']==m and float(r['CFL'])==.5],key=lambda r:int(r['N']))
             for a,b in zip(subset[:-1],subset[1:]):
                 for var in ['rho','u','p']:
                     for norm in ['L1','L2','Linf']:
                         key=var+'_'+norm
-                        order='NA'
-                        if min(a[key],b[key])>1e-12:
-                            order=np.log(a[key]/b[key])/np.log(b['N']/a['N'])
-                        orders.append(dict(problem=name,method=m,N=b['N'],variable=var,norm=norm,order=order))
+                        nc,nf=int(a['N']),int(b['N'])
+                        order,status=convergence_order(name,m,var,float(a[key]),float(b[key]),nc,nf)
+                        orders.append(dict(problem=name,method=m,N=nf,N_coarse=nc,variable=var,norm=norm,order=order,order_status=status))
     write_csv('results/convergence.csv',orders)
-    plots(rows)
+    return orders
 
 def thickness(rows):
     output=[]
@@ -203,7 +259,7 @@ def supplementary(rows):
                 d=np.loadtxt('results/'+selected[0]['file']+'.csv',delimiter=',',skiprows=1)
                 plt.plot(d[:,0],d[:,1],label=m)
                 if m=='Rusanov':
-                    plt.plot(d[:,0],d[:,4],'k--',label='Exact cell average')
+                    plt.plot(d[:,0],d[:,4],'k--',label='Reference from cell-averaged U')
         plt.xlabel('x')
         plt.ylabel('Density')
         plt.legend()
@@ -211,7 +267,7 @@ def supplementary(rows):
             plt.xlim(.65,1)
             plt.title('Strong Shock — wave detail, N=400')
         else:
-            plt.title('Modified Sod — Jain benchmark conditions; own results only')
+            plt.title('Modified Sod — sharp initial jump, N=400, CFL=0.5')
         save_plot(name+'_detail')
     boundary=[]
     for m in range(1,5):
@@ -227,7 +283,7 @@ def strong_pressure_detail():
         data=np.loadtxt('results/StrongShock_'+method+'_400_cfl0.5.csv',delimiter=',',skiprows=1)
         plt.plot(data[:,0],data[:,3],label=method)
         if method=='Rusanov':
-            plt.plot(data[:,0],data[:,6],'k--',label='Exact cell average')
+            plt.plot(data[:,0],data[:,6],'k--',label='Reference from cell-averaged U')
     plt.xlim(.65,1)
     plt.xlabel('x')
     plt.ylabel('Pressure')
@@ -239,45 +295,60 @@ def strong_pressure_detail():
 def saved_cases():
     with open('results/runs.csv', newline='') as stream:
         rows = list(csv.DictReader(stream))
+    require_complete_matrix(rows)
     cases = {}
     for row in rows:
-        if row['status'] != 'ok' or float(row['CFL']) != 0.5:
-            continue
-        if (float(row['xmin']), float(row['xmax']), float(row['gamma'])) != (0., 1., 1.4):
-            continue
-        if not np.isclose(float(row['final']), PROBLEMS[row['problem']][3], atol=1e-12, rtol=0):
-            continue
         n = int(row['N'])
-        key = (row['problem'], row['method'], n)
-        if key in cases:
-            raise ValueError('Duplicate saved run: '+str(key))
+        cfl = float(row['CFL'])
+        key = (row['problem'], row['method'], n, cfl)
+        if (float(row['xmin']), float(row['xmax']), float(row['gamma'])) != (0., 1., 1.4):
+            raise ValueError('Incompatible saved domain or gamma: '+str(key))
+        if not np.isclose(float(row['final']), PROBLEMS[row['problem']][3], atol=1e-12, rtol=0):
+            raise ValueError('Incompatible saved final time: '+str(key))
+        # The profile name must agree with the complete run identity.
+        expected_file = f'{key[0]}_{key[1]}_{n}_cfl{cfl}'
+        if row['file'] != expected_file:
+            raise ValueError(f'Run label and file name differ: {key}, '
+                             f'expected={expected_file}, recorded={row["file"]}')
         data = np.loadtxt('results/'+row['file']+'.csv', delimiter=',', skiprows=1)
         if data.shape != (n, 9) or not np.isfinite(data).all():
             raise ValueError('Invalid saved profile: '+str(key))
         np.testing.assert_allclose(data[:, 0], (np.arange(n)+0.5)/n, atol=1e-12, rtol=0)
         validate(data[:, 1:4], 1.4)
         validate(data[:, 4:7], 1.4)
-        cases[key] = (row, data)
+        # Verify all nine error norms for all 144 runs before using the archive.
+        error = data[:, 1:4] - data[:, 4:7]
+        for j, var in enumerate(['rho', 'u', 'p']):
+            for norm, value in zip(['L1', 'L2', 'Linf'], difference_norms(error[:, j])):
+                field = var+'_'+norm
+                recorded = float(row[field])
+                if (not np.isfinite(recorded) or recorded < 0 or not np.isfinite(value)
+                        or not np.isclose(recorded, value, rtol=1e-10, atol=1e-13)):
+                    raise ValueError(f'Saved error norm mismatch: {key}, {field}: '
+                                     f'recorded={recorded}, recomputed={value}')
+        # Return only the 120 baseline cases, as before.
+        if cfl == 0.5:
+            cases[key[:3]] = (row, data)
+    expected = {(name,method,n) for name,method,n,cfl in expected_matrix() if cfl==.5}
+    if set(cases)!=expected:
+        raise RuntimeError('Incomplete or incompatible saved baseline cases')
     return cases
 
 
-def digitized_data():
-    """Validate the user-supplied trace; preserve the source file verbatim."""
-    folder = Path('data/literature')
-    raw = np.loadtxt(folder/'jain_modified_sod_digitized.csv', delimiter=',', skiprows=1)
-    if raw.shape != (50, 2) or not np.isfinite(raw).all() or np.any(raw[:, 1] <= 0):
+def digitized_data(path=None):
+    """Read and validate the processed trace without modifying the file.
+
+    This is not an independent comparison with the original digitizer export.
+    """
+    path = Path('data/literature/jain_modified_sod_digitized.csv') if path is None else Path(path)
+    points = np.loadtxt(path, delimiter=',', skiprows=1)
+    if points.shape != (50, 2) or not np.isfinite(points).all() or np.any(points[:, 1] <= 0):
         raise ValueError('Expected 50 finite x,rho pairs with positive density')
-    if np.any(np.diff(raw[:, 0]) <= 0):
+    if np.any(np.diff(points[:, 0]) <= 0):
         raise ValueError('Digitized x coordinates must be strictly increasing')
-    if raw[0, 0] < -0.0001 or raw[-1, 0] > 1.0001:
-        raise ValueError('Digitized axis exceeds calibration allowance')
-    processed = raw.copy()
-    processed[:, 0] = np.clip(processed[:, 0], 0., 1.)
-    if np.any(np.diff(processed[:, 0]) <= 0):
-        raise ValueError('Clipping produced duplicate x coordinates')
-    np.savetxt(folder/'jain_modified_sod_digitized.csv', processed,
-               delimiter=',', header='x,rho', comments='', fmt='%.17g')
-    return processed
+    if points[0, 0] < 0 or points[-1, 0] > 1:
+        raise ValueError('Processed digitized coordinates must lie within [0,1]')
+    return points
 
 
 def modified_sod_reference(x):
@@ -425,7 +496,7 @@ def mesh_independence(cases=None):
                     ax.stairs(data[:,j+1], np.linspace(0,1,n+1), baseline=None, label='N='+str(n))
             for j,ax in enumerate(axes):
                 ax.plot(profiles[-1][1][:,0], profiles[-1][1][:,j+4],'k--',
-                        linewidth=1, label='Exact cell average (N=1600)')
+                        linewidth=1, label='Reference from cell-averaged U (N=1600)')
                 ax.set_xlabel('x')
                 ax.set_ylabel(variables[j])
                 ax.legend(fontsize=8, ncol=2)
@@ -455,7 +526,9 @@ def mesh_independence(cases=None):
                         row['exact_'+norm+'_coarse'] = a
                         row['exact_'+norm+'_fine'] = b
                         row['exact_'+norm+'_change'] = b-a
-                        row['exact_'+norm+'_order'] = np.log(a/b)/np.log(nf/nc) if min(a,b)>1e-12 else 'NA'
+                        order,status=convergence_order(name,method,var,a,b,nc,nf)
+                        row['exact_'+norm+'_order'] = order
+                        row['exact_'+norm+'_order_status'] = status
                     for tolerance in thresholds:
                         suffix = str(tolerance).replace('.','p')
                         row['pair_pass_'+suffix] = 'NA' if normalized=='NA' else ('yes' if normalized<=tolerance else 'no')
@@ -487,7 +560,7 @@ def mesh_independence(cases=None):
                 ax.set_xlabel('Coarse N (fine = 2N)')
                 ax.legend()
             fig.suptitle(name+' | '+method+' — conservative grid differences')
-            save_plot('mesh_independence/'+name+'_'+method+'_differences')
+            save_plot('mesh_independence/'+name+'_'+method+'_differences', log_floor=True)
     write_csv('results/mesh_independence.csv',output)
     print('Mesh independence:',len(output),'adjacent-grid variable records')
     return output
