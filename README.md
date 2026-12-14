@@ -2,6 +2,10 @@
 
 A Python-based, first-order conservative finite volume solver for the one-dimensional compressible Euler equations. The project compares numerical fluxes in terms of accuracy, shock-capturing capability, conservation, grid sensitivity and computational cost, following the framework of Toro (2009).
 
+## Technical Report
+
+[Read the full technical report (PDF)](ToroFVM_Technical_Report.pdf)
+
 ## Numerical methods
 
 - **Riemann solvers:** Rusanov (1), HLL (2), HLLC (3) and exact Godunov (4).
